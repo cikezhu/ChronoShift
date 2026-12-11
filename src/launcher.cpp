@@ -4116,7 +4116,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 
         g_virtualDate = AddControl(window, L"SysDateTimePick32", L"", DTS_SHORTDATEFORMAT, 380, 130,
                                    180, 28, kVirtualDate);
-        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 568, 130, 112,
+        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 576, 130, 112,
                                    28, kVirtualTime);
 
         g_arguments = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 388, 176, 362, 16,
@@ -4287,7 +4287,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         const FieldBox boxes[] = {
             {{kFieldX, 84, kFieldRight - 100, 116}, g_programPath},
             {{372, 128, 568, 160}, g_virtualDate},
-            {{576, 128, 696, 160}, g_virtualTime},
+            {{568, 128, 696, 160}, g_virtualTime},
             {{kFieldX, 172, kFieldRight, 204}, g_arguments},
             {{kFieldX, 216, kFieldRight, 248}, g_workingDirectory},
         };
