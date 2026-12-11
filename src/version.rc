@@ -1,0 +1,48 @@
+// Version resource for the launcher. Explorer's properties page shows these
+// strings, so the product version lives here as well as in the window caption.
+#include <winver.h>
+
+#pragma code_page(65001)
+
+#define CHRONOSHIFT_ICON 101
+
+// Visual styles for the common controls plus per-monitor DPI awareness.
+1 24 "app.manifest"
+
+#ifdef CHRONOSHIFT_X86_BUILD
+#define CHRONOSHIFT_ORIGINAL_NAME "ChronoShift32.exe"
+#else
+#define CHRONOSHIFT_ORIGINAL_NAME "ChronoShift.exe"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "ChronoShift\0"
+            VALUE "FileDescription", "ChronoShift 虚拟时间启动器\0"
+            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "InternalName", "ChronoShift\0"
+            VALUE "LegalCopyright", "ChronoShift\0"
+            VALUE "OriginalFilename", CHRONOSHIFT_ORIGINAL_NAME "\0"
+            VALUE "ProductName", "ChronoShift\0"
+            VALUE "ProductVersion", "1.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
+
+// Application icon. Also becomes the explorer icon and the taskbar icon.
+CHRONOSHIFT_ICON ICON "app.ico"
