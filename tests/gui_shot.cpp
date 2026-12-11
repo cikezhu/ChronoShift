@@ -286,7 +286,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring mainShot = outputDirectory + L"\\shot-main.bmp";
     std::wprintf(L"main window %dx%d -> %ls\n", 0, 0, SaveAsBmp(main, mainShot) ? mainShot.c_str() : L"FAILED");
 
-    HWND handlerButton = FindChildByText(main, L"文件关联");
+    HWND handlerButton = FindChildByText(main, L"编辑");
     if (handlerButton == nullptr) {
         std::wprintf(L"gui shot: association button not found\n");
     } else {

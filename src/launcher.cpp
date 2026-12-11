@@ -45,6 +45,15 @@ constexpr int kManageShortcuts = 1011;
 constexpr int kRunAsAdmin = 1016;
 constexpr int kSetHandler = 1017;
 constexpr int kRemoveHandler = 1018;
+constexpr int kHandlerExtensions = 3001;
+constexpr int kHandlerOnlyCandidate = 3002;
+constexpr int kHandlerApplyButton = 3003;
+constexpr int kHandlerRemoveButton = 3004;
+constexpr int kHandlerResult = 3006;
+constexpr int kHandlerSummary = 3007;
+constexpr int kHandlerLoadButton = 3008;
+constexpr int kHandlerIconButton = 3009;
+
 constexpr int kConfigList = 1030;
 constexpr int kSaveConfig = 1031;
 constexpr int kNewConfig = 1032;
@@ -58,20 +67,25 @@ constexpr wchar_t kWindowTitle[] = L"ChronoShift";
 // Same id the resource script uses for the application icon.
 constexpr int kAppIcon = 101;
 
-// One grid for the whole dialog: labels end on a shared column, every input
-// starts on the same vertical line, every row uses the same height and pitch.
-constexpr int kMargin = 20;
-constexpr int kLabelWidth = 96;
-constexpr int kFieldX = kMargin + kLabelWidth + 8;
-constexpr int kRowHeight = 26;
-constexpr int kFieldWidth = 420;
-constexpr int kButtonHeight = 32;
+// One grid for the whole window, kept here so the control rectangles in
+// WM_CREATE and the backgrounds painted in WM_PAINT cannot drift apart.
+constexpr int kColumnLeft = 288;   // left edge of the label column
+constexpr int kColumnRight = 356;  // labels are right aligned against this
+constexpr int kFieldX = 372;       // every field starts here
+constexpr int kFieldRight = 764;   // and ends here
+constexpr int kHeaderHeight = 60;
+constexpr int kSidebarWidth = 260;
+constexpr int kBodyBottom = 416;
+constexpr int kFooterTop = 416;
+constexpr int kCanvasWidth = 800;
+constexpr int kCanvasHeight = 516;
 
 HWND g_programPath = nullptr;
 HWND g_virtualDate = nullptr;
 HWND g_virtualTime = nullptr;
 HWND g_ticking = nullptr;
 HWND g_tickVirtual = nullptr;
+HWND g_runAsAdmin = nullptr;
 HWND g_arguments = nullptr;
 HWND g_workingDirectory = nullptr;
 HWND g_status = nullptr;
@@ -835,6 +849,27 @@ HWND AddControl(HWND parent, const wchar_t* className, const wchar_t* text, DWOR
     return control;
 }
 
+// Checkboxes are owner-drawn: the native themed box looks foreign next to the
+// flat fields, and on classic themes it falls back to a 1990s square.
+bool CheckedState(HWND box)
+{
+    return box != nullptr && GetWindowLongPtrW(box, GWLP_USERDATA) != 0;
+}
+
+void SetCheckedState(HWND box, bool checked)
+{
+    if (box == nullptr) {
+        return;
+    }
+    SetWindowLongPtrW(box, GWLP_USERDATA, checked ? 1 : 0);
+    InvalidateRect(box, nullptr, TRUE);
+}
+
+void ToggleCheckedState(HWND box)
+{
+    SetCheckedState(box, !CheckedState(box));
+}
+
 LaunchConfig ConfigFromWindow()
 {
     LaunchConfig config;
@@ -853,8 +888,8 @@ LaunchConfig ConfigFromWindow()
                  picked.wHour, picked.wMinute, picked.wSecond);
     config.time = time;
 
-    config.ticking = SendMessageW(g_ticking, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    config.tickVirtual = SendMessageW(g_tickVirtual, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    config.ticking = CheckedState(g_ticking);
+    config.tickVirtual = CheckedState(g_tickVirtual);
     config.arguments = WindowText(g_arguments);
     config.workingDirectory = WindowText(g_workingDirectory);
     return config;
@@ -888,8 +923,8 @@ void ApplyConfigToWindow(const LaunchConfig& config)
     SetPickerFromStrings(g_virtualTime, config.date, config.time);
     SetWindowTextW(g_arguments, config.arguments.c_str());
     SetWindowTextW(g_workingDirectory, config.workingDirectory.c_str());
-    SendMessageW(g_ticking, BM_SETCHECK, config.ticking ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(g_tickVirtual, BM_SETCHECK, config.tickVirtual ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetCheckedState(g_ticking, config.ticking);
+    SetCheckedState(g_tickVirtual, config.tickVirtual);
 }
 
 void ShowError(HWND owner, const std::wstring& text)
@@ -2736,6 +2771,204 @@ bool RegisteredConfig(const Registration& entry, LaunchConfig& config)
 
 // Opens the panel on the real state: the extension box is filled from HKCU and
 // the summary reports which configuration those extensions currently start.
+// ---------------------------------------------------------------------------
+// Flat drawing helpers
+//
+// The console is drawn by hand: rounded surfaces, a hairline border and one
+// accent colour. Native controls keep their behaviour, only their background
+// and frame are painted here.
+// ---------------------------------------------------------------------------
+namespace theme {
+
+constexpr COLORREF Background = RGB(244, 244, 246);
+constexpr COLORREF Panel = RGB(255, 255, 255);
+constexpr COLORREF Sidebar = RGB(247, 247, 249);
+constexpr COLORREF Border = RGB(214, 214, 220);
+constexpr COLORREF Text = RGB(27, 27, 31);
+constexpr COLORREF Label = RGB(96, 96, 104);
+constexpr COLORREF Muted = RGB(140, 140, 147);
+constexpr COLORREF Accent = RGB(47, 107, 246);
+constexpr COLORREF AccentSoft = RGB(234, 240, 255);
+constexpr COLORREF Hover = RGB(240, 240, 243);
+constexpr COLORREF Field = RGB(246, 246, 248);
+constexpr COLORREF FieldBorder = RGB(230, 230, 236);
+
+}  // namespace theme
+
+void FillSolid(HDC dc, const RECT& rect, COLORREF color)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRect(dc, &rect, brush);
+    DeleteObject(brush);
+}
+
+void FillRound(HDC dc, const RECT& rect, int radius, COLORREF color, COLORREF border,
+               int borderWidth = 1)
+{
+    HBRUSH brush = CreateSolidBrush(color);
+    HPEN pen = CreatePen(PS_SOLID, borderWidth, border);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
+// Draws text with the UI font, clipped to the given rect. `points` overrides the
+// text size in points; 0 keeps the system message font.
+void DrawTextIn(HDC dc, const std::wstring& text, RECT rect, COLORREF color, bool bold = false,
+                UINT format = DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                int points = 0)
+{
+    HFONT font = UiFont();
+    HFONT use = font;
+    if (bold || points > 0) {
+        LOGFONTW info{};
+        GetObjectW(font, sizeof(info), &info);
+        if (points > 0) {
+            info.lfHeight = -MulDiv(points, GetDeviceCaps(dc, LOGPIXELSY), 72);
+        }
+        info.lfWeight = bold ? FW_SEMIBOLD : FW_NORMAL;
+        use = CreateFontIndirectW(&info);
+    }
+    HGDIOBJ old = SelectObject(dc, use);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    DrawTextW(dc, text.c_str(), -1, &rect, format);
+    SelectObject(dc, old);
+    if (use != font) {
+        DeleteObject(use);
+    }
+}
+
+
+std::wstring JoinedExtensions(const AppProfile& profile)
+{
+    if (profile.extensions.empty()) {
+        return L"未绑定文件类型";
+    }
+    std::wstring text;
+    for (const std::wstring& extension : profile.extensions) {
+        if (!text.empty()) {
+            text += L" ";
+        }
+        text += extension;
+    }
+    return text;
+}
+
+void DrawConfigItem(const DRAWITEMSTRUCT* item)
+{
+    if (item == nullptr || item->itemID == static_cast<UINT>(-1) ||
+        item->itemID >= g_profiles.size()) {
+        return;
+    }
+    FillSolid(item->hDC, item->rcItem, theme::Sidebar);
+    const AppProfile& profile = g_profiles[item->itemID];
+
+    RECT rect = item->rcItem;
+    rect.left += 8;
+    rect.right -= 8;
+    rect.top += 3;
+    rect.bottom -= 3;
+
+    const bool selected = (item->itemState & ODS_SELECTED) != 0;
+    if (selected) {
+        FillRound(item->hDC, rect, 12, theme::AccentSoft, theme::AccentSoft);
+        RECT bar{rect.left, rect.top + 10, rect.left + 3, rect.bottom - 10};
+        FillSolid(item->hDC, bar, theme::Accent);
+    }
+
+    RECT title{rect.left + 14, rect.top + 3, rect.right - 8, rect.top + 23};
+    DrawTextIn(item->hDC, ProfileTitle(profile.config), title, theme::Text, true,
+               DT_LEFT | DT_SINGLELINE | DT_VCENTER, 10);
+
+    RECT subtitle{rect.left + 14, rect.top + 21, rect.right - 8, rect.bottom - 1};
+    DrawTextIn(item->hDC, JoinedExtensions(profile), subtitle, selected ? theme::Label : theme::Muted,
+               false, DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+}
+
+// One label per row, right aligned in the fixed label column so the text sits
+// shoulder to shoulder with the field it names.
+void DrawRowLabel(HDC dc, const wchar_t* text, int top, int height, int right)
+{
+    RECT rect{right - 120, top, right, top + height};
+    DrawTextIn(dc, text, rect, theme::Label, false, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+}
+
+// A muted one-liner that belongs to the control on its left.
+void DrawNote(HDC dc, const wchar_t* text, int x, int top, int right)
+{
+    RECT rect{x, top, right, top + 22};
+    DrawTextIn(dc, text, rect, theme::Muted, false, DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+}
+
+void DrawCheckItem(const DRAWITEMSTRUCT* item)
+{
+    if (item == nullptr) {
+        return;
+    }
+    wchar_t text[64]{};
+    GetWindowTextW(item->hwndItem, text, _countof(text));
+
+    // The button class has already filled the item with the dialog face colour.
+    FillSolid(item->hDC, item->rcItem, theme::Panel);
+
+    RECT area = item->rcItem;
+    constexpr int side = 16;
+    const int top = area.top + (area.bottom - area.top - side) / 2;
+    RECT mark{area.left + 1, top, area.left + 1 + side, top + side};
+
+    if (CheckedState(item->hwndItem)) {
+        FillRound(item->hDC, mark, 4, theme::Accent, theme::Accent);
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+        HGDIOBJ old = SelectObject(item->hDC, pen);
+        MoveToEx(item->hDC, mark.left + 4, mark.top + 8, nullptr);
+        LineTo(item->hDC, mark.left + 7, mark.top + 11);
+        LineTo(item->hDC, mark.left + 12, mark.top + 5);
+        DeleteObject(SelectObject(item->hDC, old));
+    } else {
+        FillRound(item->hDC, mark, 4, theme::Panel, RGB(198, 198, 206));
+    }
+
+    RECT label{mark.right + 9, area.top, area.right, area.bottom};
+    DrawTextIn(item->hDC, text, label, theme::Text);
+    if ((item->itemState & ODS_FOCUS) != 0) {
+        RECT focus = label;
+        focus.left -= 2;
+        DrawFocusRect(item->hDC, &focus);
+    }
+}
+
+void DrawButtonItem(const DRAWITEMSTRUCT* item)
+{
+    if (item == nullptr) {
+        return;
+    }
+    wchar_t text[64]{};
+    GetWindowTextW(item->hwndItem, text, _countof(text));
+
+    const bool primary = item->CtlID == kSaveConfig || item->CtlID == kHandlerApplyButton;
+    const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+
+    COLORREF fill = primary ? theme::Accent : theme::Panel;
+    COLORREF border = primary ? theme::Accent : theme::Border;
+    COLORREF textColour = primary ? RGB(255, 255, 255) : theme::Text;
+    if (pressed) {
+        fill = primary ? RGB(37, 92, 220) : theme::Hover;
+    }
+    if ((item->itemState & ODS_DISABLED) != 0) {
+        fill = theme::Panel;
+        textColour = theme::Muted;
+    }
+
+    FillRound(item->hDC, item->rcItem, 10, fill, border);
+    DrawTextIn(item->hDC, text, item->rcItem, textColour, false,
+               DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+}
+
 void HandlerRefresh()
 {
     g_handler.registered = ListRegistrations(g_handler.config.target);
@@ -2980,7 +3213,7 @@ void HandlerApply(HWND dialog, bool remove)
         summary = L"部分扩展名写入失败（" + failed + L"），已成功 " + std::to_wstring(done) + L" 个。";
     } else {
         summary = L"已登记 " + std::to_wstring(done) + L" 个扩展名：" + applied;
-        if (SendMessageW(g_handler.onlyCandidate, BM_GETCHECK, 0, 0) != BST_CHECKED) {
+        if (!CheckedState(g_handler.onlyCandidate)) {
             summary += L"\n请在弹出的系统对话框中选择 ChronoShift 并勾选“始终使用”。";
         }
     }
@@ -3011,9 +3244,9 @@ void HandlerApply(HWND dialog, bool remove)
         }
         SetWindowTextW(g_handler.result, summary.c_str());
     }
-    SaveAssociationOption(SendMessageW(g_handler.onlyCandidate, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    SaveAssociationOption(CheckedState(g_handler.onlyCandidate));
 
-    if (!remove && SendMessageW(g_handler.onlyCandidate, BM_GETCHECK, 0, 0) != BST_CHECKED) {
+    if (!remove && !CheckedState(g_handler.onlyCandidate)) {
         // "Always use this app" is per extension and Windows only writes it from
         // its own dialog, so every type that is not ours yet gets asked once.
         for (const std::wstring& extension : extensions) {
@@ -3039,30 +3272,29 @@ LRESULT CALLBACK HandlerProcedure(HWND dialog, UINT message, WPARAM wParam, LPAR
 {
     switch (message) {
     case WM_CREATE: {
-        g_handler.summary = AddControl(dialog, L"STATIC", L"",
-                                       SS_LEFT, 16, 10, 440, 34, 3007);
-        AddControl(dialog, L"STATIC",
-                   L"把这些扩展名的文件交给 ChronoShift 打开：双击文件时用上面这套配置启动目标程序，"
-                   L"并把该文件路径作为参数传给它。",
-                   SS_LEFT, 16, 46, 440, 30, 0);
-        AddControl(dialog, L"STATIC", L"扩展名（每行一个，也可用逗号、空格分隔）：",
-                   SS_LEFT, 16, 80, 440, 20, 0);
+        // Same grid as the console: 20px margins, a 56px header, muted labels
+        // above their controls, actions in a footer separated by a hairline.
+        g_handler.summary = AddControl(dialog, L"STATIC", L"", SS_LEFT, 20, 84, 500, 50,
+                                       kHandlerSummary);
         g_handler.extensions = AddControl(dialog, L"EDIT", L"",
-                                          WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL |
+                                          ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL |
                                               ES_WANTRETURN,
-                                          16, 102, 440, 104, 3001);
-        g_handler.onlyCandidate = AddControl(dialog, L"BUTTON",
-                                             L"仅登记为「打开方式」候选，不弹出系统对话框",
-                                             BS_AUTOCHECKBOX, 16, 214, 440, 24, 3002);
-        SendMessageW(g_handler.onlyCandidate, BM_SETCHECK,
-                     LoadAssociationOption() ? BST_CHECKED : BST_UNCHECKED, 0);
-        g_handler.result = AddControl(dialog, L"STATIC", L"", SS_LEFT, 16, 242, 440, 46, 3006);
-        AddControl(dialog, L"BUTTON", L"登记", BS_DEFPUSHBUTTON, 16, 300, 84, 32, 3003);
-        AddControl(dialog, L"BUTTON", L"移除登记", BS_PUSHBUTTON, 108, 300, 92, 32, 3004);
-        g_handler.loadRegistered = AddControl(dialog, L"BUTTON", L"载入已登记配置", BS_PUSHBUTTON,
-                                              208, 300, 104, 32, 3008);
-        AddControl(dialog, L"BUTTON", L"刷新图标", BS_PUSHBUTTON, 320, 300, 72, 32, 3009);
-        AddControl(dialog, L"BUTTON", L"关闭", BS_PUSHBUTTON, 400, 300, 56, 32, IDCANCEL);
+                                          32, 182, 476, 100, kHandlerExtensions);
+        g_handler.onlyCandidate =
+            AddControl(dialog, L"BUTTON", L"仅登记为「打开方式」候选，不弹出系统对话框",
+                       BS_OWNERDRAW | WS_TABSTOP, 20, 304, 400, 24, kHandlerOnlyCandidate);
+        SetCheckedState(g_handler.onlyCandidate, LoadAssociationOption());
+        g_handler.result = AddControl(dialog, L"STATIC", L"", SS_LEFT, 20, 356, 500, 56,
+                                      kHandlerResult);
+        AddControl(dialog, L"BUTTON", L"移除登记", BS_OWNERDRAW, 20, 428, 104, 30,
+                   kHandlerRemoveButton);
+        g_handler.loadRegistered = AddControl(dialog, L"BUTTON", L"载入已登记配置", BS_OWNERDRAW,
+                                              132, 428, 116, 30, kHandlerLoadButton);
+        AddControl(dialog, L"BUTTON", L"刷新图标", BS_OWNERDRAW, 256, 428, 88, 30,
+                   kHandlerIconButton);
+        AddControl(dialog, L"BUTTON", L"关闭", BS_OWNERDRAW, 356, 428, 72, 30, IDCANCEL);
+        AddControl(dialog, L"BUTTON", L"登记", BS_OWNERDRAW, 436, 428, 84, 30,
+                   kHandlerApplyButton);
 
         // Box and summary come from the registry, never from a blank default.
         HandlerRefresh();
@@ -3071,31 +3303,110 @@ LRESULT CALLBACK HandlerProcedure(HWND dialog, UINT message, WPARAM wParam, LPAR
                            ? L"填写扩展名后点“登记”。"
                            : L"已读取上次登记的扩展名，可直接修改后重新登记。");
 
-        // Size from the content so the button row is never clipped: content
-        // ends at 332, plus the same 16px margin the panel uses elsewhere.
-        RECT needed{0, 0, 16 + 440 + 16, 332 + 16};
+        RECT needed{0, 0, 540, 476};
         AdjustWindowRectEx(&needed, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE,
                            WS_EX_DLGMODALFRAME);
         SetWindowPos(dialog, nullptr, 0, 0, needed.right - needed.left, needed.bottom - needed.top,
                      SWP_NOMOVE | SWP_NOZORDER);
         return 0;
     }
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, theme::Text);
+        static HBRUSH panel = CreateSolidBrush(theme::Panel);
+        return reinterpret_cast<LRESULT>(panel);
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, theme::Text);
+        SetBkColor(dc, theme::Field);
+        static HBRUSH field = CreateSolidBrush(theme::Field);
+        return reinterpret_cast<LRESULT>(field);
+    }
+
+    case WM_DRAWITEM: {
+        auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+        if (item == nullptr) {
+            break;
+        }
+        if (item->CtlID == kHandlerOnlyCandidate) {
+            DrawCheckItem(item);
+        } else {
+            DrawButtonItem(item);
+        }
+        return TRUE;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(dialog, &paint);
+        RECT client{};
+        GetClientRect(dialog, &client);
+
+        FillSolid(dc, client, theme::Panel);
+        RECT topHair{0, 55, client.right, 56};
+        FillSolid(dc, topHair, theme::Border);
+        RECT bottomHair{0, 418, client.right, 419};
+        FillSolid(dc, bottomHair, theme::Border);
+
+        RECT title{20, 0, 320, 56};
+        DrawTextIn(dc, L"绑定文件类型", title, theme::Text, true,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER, 13);
+        RECT hint{client.right - 360, 0, client.right - 20, 56};
+        DrawTextIn(dc, L"双击文件即用当前配置的虚拟时间打开", hint, theme::Muted, false,
+                   DT_RIGHT | DT_SINGLELINE | DT_VCENTER, 8);
+
+        RECT setupLabel{20, 64, 220, 82};
+        DrawTextIn(dc, L"当前配置", setupLabel, theme::Muted, false,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+        RECT extensionLabel{20, 150, 220, 168};
+        DrawTextIn(dc, L"要绑定的扩展名", extensionLabel, theme::Muted, false,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+        RECT formatHint{240, 150, client.right - 20, 168};
+        DrawTextIn(dc, L"每行一个，也可用逗号、空格分隔", formatHint, theme::Muted, false,
+                   DT_RIGHT | DT_SINGLELINE | DT_VCENTER, 8);
+        RECT resultLabel{20, 338, 220, 354};
+        DrawTextIn(dc, L"结果", resultLabel, theme::Muted, false,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+
+        // The multi-line edit gets the same rounded field as the single-line
+        // ones in the console.
+        RECT field{20, 174, client.right - 20, 288};
+        const bool focused = GetFocus() == g_handler.extensions;
+        FillRound(dc, field, 12, theme::Field, focused ? theme::Accent : theme::FieldBorder,
+                  focused ? 2 : 1);
+
+        EndPaint(dialog, &paint);
+        return 0;
+    }
+
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
-        case 3003:
+        case kHandlerApplyButton:
             HandlerApply(dialog, false);
             return 0;
-        case 3004:
+        case kHandlerRemoveButton:
             HandlerApply(dialog, true);
             return 0;
-        case 3008:
+        case kHandlerLoadButton:
             HandlerLoadRegistered(dialog);
             return 0;
-        case 3009:
+        case kHandlerIconButton:
             SetWindowTextW(g_handler.result,
                            StartIconRepairWorker()
                                ? L"已在后台重建图标缓存：资源管理器会闪一下，几秒后角标就会换成原程序的图标。"
                                : L"无法启动图标刷新进程。");
+            return 0;
+        case kHandlerOnlyCandidate:
+            ToggleCheckedState(g_handler.onlyCandidate);
+            SaveAssociationOption(CheckedState(g_handler.onlyCandidate));
+            InvalidateRect(dialog, nullptr, TRUE);
             return 0;
         case IDCANCEL:
             DestroyWindow(dialog);
@@ -3550,8 +3861,7 @@ void ShowProfileInWindow(HWND window, int index)
     g_selectedProfile = index;
     SendMessageW(g_configList, LB_SETCURSEL, static_cast<WPARAM>(index), 0);
     ApplyConfigToWindow(g_profiles[index].config);
-    CheckDlgButton(window, kRunAsAdmin,
-                   g_profiles[index].config.runAsAdmin ? BST_CHECKED : BST_UNCHECKED);
+    SetCheckedState(g_runAsAdmin, g_profiles[index].config.runAsAdmin);
     SetWindowTextW(g_assocSummary, ExtensionsText(g_profiles[index]).c_str());
     g_loading = false;
     SetDirty(window, false);
@@ -3636,7 +3946,7 @@ bool ConfirmSaveIfDirty(HWND window);
 bool SaveCurrentProfile(HWND window)
 {
     LaunchConfig config = ConfigFromWindow();
-    config.runAsAdmin = IsDlgButtonChecked(window, kRunAsAdmin) == BST_CHECKED;
+    config.runAsAdmin = CheckedState(g_runAsAdmin);
 
     if (config.target.empty()) {
         MessageBoxW(window, L"请先选择要启动的程序。", L"ChronoShift V1.0",
@@ -3737,7 +4047,7 @@ void NewBlankConfig(HWND window)
     blank.time = L"00:00:00";
     blank.ticking = true;
     ApplyConfigToWindow(blank);
-    CheckDlgButton(window, kRunAsAdmin, BST_UNCHECKED);
+    SetCheckedState(g_runAsAdmin, false);
     SetWindowTextW(g_assocSummary, L"未绑定文件类型");
     g_loading = false;
     SetDirty(window, false);
@@ -3787,213 +4097,59 @@ void DeleteCurrentProfile(HWND window)
 }
 
 
-// ---------------------------------------------------------------------------
-// Flat drawing helpers
-//
-// The console is drawn by hand: rounded surfaces, a hairline border and one
-// accent colour. Native controls keep their behaviour, only their background
-// and frame are painted here.
-// ---------------------------------------------------------------------------
-namespace theme {
-
-constexpr COLORREF Background = RGB(244, 244, 246);
-constexpr COLORREF Panel = RGB(255, 255, 255);
-constexpr COLORREF Sidebar = RGB(247, 247, 249);
-constexpr COLORREF Border = RGB(214, 214, 220);
-constexpr COLORREF Text = RGB(27, 27, 31);
-constexpr COLORREF Muted = RGB(134, 134, 139);
-constexpr COLORREF Accent = RGB(47, 107, 246);
-constexpr COLORREF AccentSoft = RGB(234, 240, 255);
-constexpr COLORREF Hover = RGB(240, 240, 243);
-constexpr COLORREF Field = RGB(246, 246, 248);
-
-}  // namespace theme
-
-void FillSolid(HDC dc, const RECT& rect, COLORREF color)
-{
-    HBRUSH brush = CreateSolidBrush(color);
-    FillRect(dc, &rect, brush);
-    DeleteObject(brush);
-}
-
-void FillRound(HDC dc, const RECT& rect, int radius, COLORREF color, COLORREF border,
-               int borderWidth = 1)
-{
-    HBRUSH brush = CreateSolidBrush(color);
-    HPEN pen = CreatePen(PS_SOLID, borderWidth, border);
-    HGDIOBJ oldBrush = SelectObject(dc, brush);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(brush);
-    DeleteObject(pen);
-}
-
-// Draws text with the UI font, clipped to the given rect.
-void DrawTextIn(HDC dc, const std::wstring& text, RECT rect, COLORREF color, bool bold = false,
-                UINT format = DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
-{
-    HFONT font = UiFont();
-    HFONT use = font;
-    if (bold) {
-        LOGFONTW info{};
-        GetObjectW(font, sizeof(info), &info);
-        info.lfWeight = FW_SEMIBOLD;
-        use = CreateFontIndirectW(&info);
-    }
-    HGDIOBJ old = SelectObject(dc, use);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, text.c_str(), -1, &rect, format);
-    SelectObject(dc, old);
-    if (use != font) {
-        DeleteObject(use);
-    }
-}
-
-
-std::wstring JoinedExtensions(const AppProfile& profile)
-{
-    if (profile.extensions.empty()) {
-        return L"未绑定文件类型";
-    }
-    std::wstring text;
-    for (const std::wstring& extension : profile.extensions) {
-        if (!text.empty()) {
-            text += L" ";
-        }
-        text += extension;
-    }
-    return text;
-}
-
-void DrawConfigItem(const DRAWITEMSTRUCT* item)
-{
-    if (item == nullptr || item->itemID == static_cast<UINT>(-1) ||
-        item->itemID >= g_profiles.size()) {
-        return;
-    }
-    FillSolid(item->hDC, item->rcItem, theme::Sidebar);
-    const AppProfile& profile = g_profiles[item->itemID];
-
-    RECT rect = item->rcItem;
-    rect.left += 8;
-    rect.right -= 8;
-    rect.top += 2;
-    rect.bottom -= 2;
-
-    const bool selected = (item->itemState & ODS_SELECTED) != 0;
-    if (selected) {
-        FillRound(item->hDC, rect, 14, theme::AccentSoft, theme::AccentSoft);
-        RECT bar{rect.left, rect.top + 9, rect.left + 3, rect.bottom - 9};
-        FillSolid(item->hDC, bar, theme::Accent);
-    }
-
-    RECT title{rect.left + 12, rect.top + 3, rect.right - 6, rect.top + 23};
-    DrawTextIn(item->hDC, ProfileTitle(profile.config), title, theme::Text, true);
-
-    RECT subtitle{rect.left + 12, rect.top + 21, rect.right - 6, rect.bottom - 2};
-    DrawTextIn(item->hDC, JoinedExtensions(profile), subtitle, theme::Muted);
-}
-
-void DrawButtonItem(const DRAWITEMSTRUCT* item)
-{
-    if (item == nullptr) {
-        return;
-    }
-    wchar_t text[64]{};
-    GetWindowTextW(item->hwndItem, text, _countof(text));
-
-    const bool primary = item->CtlID == kSaveConfig;
-    const bool pressed = (item->itemState & ODS_SELECTED) != 0;
-
-    COLORREF fill = primary ? theme::Accent : theme::Panel;
-    COLORREF border = primary ? theme::Accent : theme::Border;
-    COLORREF textColour = primary ? RGB(255, 255, 255) : theme::Text;
-    if (pressed) {
-        fill = primary ? RGB(37, 92, 220) : theme::Hover;
-    }
-    if ((item->itemState & ODS_DISABLED) != 0) {
-        fill = theme::Panel;
-        textColour = theme::Muted;
-    }
-
-    FillRound(item->hDC, item->rcItem, 10, fill, border);
-    DrawTextIn(item->hDC, text, item->rcItem, textColour, false,
-               DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-}
-
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) {
     case WM_CREATE: {
-        // Canvas 700x484: 56px header, 248px sidebar, 80px footer holding the
-        // action row and the status line. Inputs start at x=348.
-        constexpr int kLabelX = 276;
-        constexpr int kLabelW = 64;
-        constexpr int kFieldX = 348;
-        constexpr int kFieldRight = 684;
-        const DWORD labelStyle = SS_CENTERIMAGE;
-
+        // Canvas 760x500: 60px header, 260px sidebar, 36px gutter on the right.
+        // Every field starts at kFieldX and ends at kFieldRight; the label
+        // column is right aligned against kColumnRight, so labels touch fields.
         g_configList = AddControl(window, L"LISTBOX", L"",
                                   WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
                                       LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-                                  16, 96, 216, 292, kConfigList);
+                                  16, 92, 228, 316, kConfigList);
 
-        AddControl(window, L"STATIC", L"程序", labelStyle, kLabelX, 76, kLabelW, kRowHeight, 0);
-        g_programPath = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 84, 216, 16,
+        g_programPath = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 388, 88, 262, 16,
                                    kProgramPath);
-        AddControl(window, L"BUTTON", L"浏览", BS_OWNERDRAW, 596, 76, 88, kButtonHeight,
+        AddControl(window, L"BUTTON", L"浏览", BS_OWNERDRAW, kFieldRight - 88, 85, 88, 30,
                    kBrowseProgram);
 
-        AddControl(window, L"STATIC", L"虚拟日期", labelStyle, kLabelX, 110, kLabelW, kRowHeight, 0);
-        g_virtualDate = AddControl(window, L"SysDateTimePick32", L"", DTS_SHORTDATEFORMAT, 356, 116,
-                                   124, 22, kVirtualDate);
-        AddControl(window, L"STATIC", L"时刻", labelStyle, 500, 110, 34, kRowHeight, 0);
-        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 544, 116, 96,
-                                   22, kVirtualTime);
+        g_virtualDate = AddControl(window, L"SysDateTimePick32", L"", DTS_SHORTDATEFORMAT, 380, 130,
+                                   180, 28, kVirtualDate);
+        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 568, 130, 112,
+                                   28, kVirtualTime);
 
-        AddControl(window, L"STATIC", L"参数", labelStyle, kLabelX, 144, kLabelW, kRowHeight, 0);
-        g_arguments = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 152, 312, 16,
+        g_arguments = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 388, 176, 362, 16,
                                  kArguments);
-
-        AddControl(window, L"STATIC", L"工作目录", labelStyle, kLabelX, 178, kLabelW, kRowHeight, 0);
-        g_workingDirectory = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 186, 312, 16,
+        g_workingDirectory = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 388, 220, 362, 16,
                                         kWorkingDirectory);
 
-        g_ticking = AddControl(window, L"BUTTON", L"时间继续走动", BS_AUTOCHECKBOX, kFieldX, 216, 132,
-                               kRowHeight, kTicking);
-        g_tickVirtual = AddControl(window, L"BUTTON", L"虚拟化计时器", BS_AUTOCHECKBOX, 500, 216, 130,
-                                   kRowHeight, kTickVirtual);
+        // Three option rows, each checkbox followed by its own muted note.
+        g_ticking = AddControl(window, L"BUTTON", L"时间继续走动", BS_OWNERDRAW | WS_TABSTOP, kFieldX, 258,
+                               136, 24, kTicking);
+        g_tickVirtual = AddControl(window, L"BUTTON", L"虚拟化计时器", BS_OWNERDRAW | WS_TABSTOP, kFieldX, 288,
+                                   136, 24, kTickVirtual);
+        g_runAsAdmin = AddControl(window, L"BUTTON", L"以管理员身份运行", BS_OWNERDRAW | WS_TABSTOP, kFieldX,
+                                  318, 136, 24, kRunAsAdmin);
 
-        AddControl(window, L"BUTTON", L"以管理员身份运行", BS_AUTOCHECKBOX, kFieldX, 250, 160,
-                   kRowHeight, kRunAsAdmin);
-        AddControl(window, L"STATIC", L"仅快捷方式生效", labelStyle, 530, 250, 110, kRowHeight, 0);
-
-        AddControl(window, L"STATIC", L"文件类型", labelStyle, kLabelX, 284, kLabelW, kRowHeight, 0);
         g_assocSummary = AddControl(window, L"STATIC", L"未绑定文件类型",
-                                    SS_LEFTNOWORDWRAP | SS_CENTERIMAGE, kFieldX, 284, 240,
-                                    kRowHeight, 0);
-        AddControl(window, L"BUTTON", L"编辑", BS_OWNERDRAW, 620, 284, 64, kButtonHeight,
+                                    SS_LEFTNOWORDWRAP | SS_CENTERIMAGE, kFieldX, 358, 304, 30,
+                                    0);
+        AddControl(window, L"BUTTON", L"编辑", BS_OWNERDRAW, kFieldRight - 76, 359, 76, 30,
                    kSetHandler);
-        AddControl(window, L"STATIC", L"绑定的类型双击即用这套虚拟时间打开。", SS_LEFT, kFieldX,
-                   312, 336, 32, 0);
 
-        constexpr int kButtonsY = 412;
-        AddControl(window, L"BUTTON", L"保存", BS_OWNERDRAW, 16, kButtonsY, 92, kButtonHeight,
-                   kSaveConfig);
-        AddControl(window, L"BUTTON", L"新建", BS_OWNERDRAW, 116, kButtonsY, 76, kButtonHeight,
-                   kNewConfig);
-        AddControl(window, L"BUTTON", L"删除", BS_OWNERDRAW, 200, kButtonsY, 76, kButtonHeight,
+        constexpr int kButtonsY = 430;
+        AddControl(window, L"BUTTON", L"保存", BS_OWNERDRAW, 20, kButtonsY, 92, 30, kSaveConfig);
+        AddControl(window, L"BUTTON", L"新建", BS_OWNERDRAW, 120, kButtonsY, 76, 30, kNewConfig);
+        AddControl(window, L"BUTTON", L"删除", BS_OWNERDRAW, 204, kButtonsY, 76, 30,
                    kDeleteConfig);
-        AddControl(window, L"BUTTON", L"试运行", BS_OWNERDRAW, 608, kButtonsY, 76, kButtonHeight,
+        AddControl(window, L"BUTTON", L"试运行", BS_OWNERDRAW, kFieldRight - 76, kButtonsY, 76, 30,
                    kTryRun);
 
-        g_status = AddControl(window, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 16, 452, 560, 32,
+        g_status = AddControl(window, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 20, 468, 596, 24,
                               kStatus);
 
-        RECT needed{0, 0, 700, 484};
+        RECT needed{0, 0, kCanvasWidth, kCanvasHeight};
         AdjustWindowRectEx(&needed, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                            FALSE, WS_EX_ACCEPTFILES);
         SetWindowPos(window, nullptr, 0, 0, needed.right - needed.left, needed.bottom - needed.top,
@@ -4006,6 +4162,14 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_ERASEBKGND:
         return 1;
 
+    case WM_CTLCOLORLISTBOX: {
+        // The list paints its own items; the empty area below them still needs
+        // the sidebar colour, otherwise it shows up as a white block.
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkColor(dc, theme::Sidebar);
+        static HBRUSH sidebar = CreateSolidBrush(theme::Sidebar);
+        return reinterpret_cast<LRESULT>(sidebar);
+    }
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wParam);
         SetBkMode(dc, TRANSPARENT);
@@ -4038,6 +4202,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         }
         if (item->CtlID == kConfigList) {
             DrawConfigItem(item);
+        } else if (item->CtlID == kTicking || item->CtlID == kTickVirtual ||
+                   item->CtlID == kRunAsAdmin) {
+            DrawCheckItem(item);
         } else {
             DrawButtonItem(item);
         }
@@ -4051,65 +4218,86 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         GetClientRect(window, &client);
 
         FillSolid(dc, client, theme::Background);
-        RECT header{0, 0, client.right, 56};
+        RECT header{0, 0, client.right, kHeaderHeight};
         FillSolid(dc, header, theme::Panel);
-        RECT footer{0, 404, client.right, client.bottom};
-        FillSolid(dc, footer, theme::Panel);
-        RECT panel{248, 56, client.right, 404};
-        FillSolid(dc, panel, theme::Panel);
-        RECT sidebar{0, 56, 248, 404};
+        RECT sidebar{0, kHeaderHeight, kSidebarWidth, kBodyBottom};
         FillSolid(dc, sidebar, theme::Sidebar);
+        RECT panel{kSidebarWidth, kHeaderHeight, client.right, kBodyBottom};
+        FillSolid(dc, panel, theme::Panel);
+        RECT footer{0, kFooterTop, client.right, client.bottom};
+        FillSolid(dc, footer, theme::Panel);
 
-        RECT topHair{0, 55, client.right, 56};
+        RECT topHair{0, kHeaderHeight - 1, client.right, kHeaderHeight};
         FillSolid(dc, topHair, theme::Border);
-        RECT bottomHair{0, 403, client.right, 404};
+        RECT bottomHair{0, kBodyBottom - 1, client.right, kBodyBottom};
         FillSolid(dc, bottomHair, theme::Border);
-        RECT sideHair{247, 56, 248, 404};
+        RECT sideHair{kSidebarWidth - 1, kHeaderHeight, kSidebarWidth, kBodyBottom};
         FillSolid(dc, sideHair, theme::Border);
 
         {
             // Brand mark: a ring with one hand, drawn rather than shipped as an image.
-            HBRUSH ring = CreateSolidBrush(theme::Accent);
             HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
             HGDIOBJ oldPen = SelectObject(dc, CreatePen(PS_SOLID, 2, theme::Accent));
-            Ellipse(dc, 16, 21, 32, 37);
-            MoveToEx(dc, 24, 29, nullptr);
-            LineTo(dc, 24, 24);
-            MoveToEx(dc, 24, 29, nullptr);
-            LineTo(dc, 28, 31);
+            Ellipse(dc, 20, 22, 36, 38);
+            MoveToEx(dc, 28, 30, nullptr);
+            LineTo(dc, 28, 25);
+            MoveToEx(dc, 28, 30, nullptr);
+            LineTo(dc, 32, 32);
             DeleteObject(SelectObject(dc, oldPen));
             SelectObject(dc, oldBrush);
-            DeleteObject(ring);
         }
-        RECT brand{40, 0, 150, 56};
-        DrawTextIn(dc, L"ChronoShift", brand, theme::Text, true);
-        RECT version{152, 0, 196, 56};
-        DrawTextIn(dc, L"V1.0", version, theme::Muted);
-        RECT hint{client.right - 360, 0, client.right - 16, 56};
-        DrawTextIn(dc, L"配置台 · 保存后生成桌面快捷方式与文件关联", hint, theme::Muted, false,
-                   DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        // The window caption already carries the product name, so the header
+        // states the page the user is looking at instead of repeating it.
+        RECT title{46, 0, 220, kHeaderHeight};
+        DrawTextIn(dc, L"配置台", title, theme::Text, true, DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+                   13);
+        RECT hint{client.right - 400, 0, client.right - 24, kHeaderHeight};
+        DrawTextIn(dc, L"保存后自动生成快捷方式与文件关联", hint, theme::Muted, false,
+                   DT_RIGHT | DT_SINGLELINE | DT_VCENTER, 8);
 
-        RECT sidebarTitle{16, 66, 232, 88};
-        DrawTextIn(dc, L"已保存的配置", sidebarTitle, theme::Muted);
+        RECT sidebarTitle{20, 68, 232, 90};
+        DrawTextIn(dc, L"已保存的配置", sidebarTitle, theme::Muted, false,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER, 8);
+
+        // Row labels live in the paint pass, not in STATIC controls, so they can
+        // be muted and right aligned without fighting WM_CTLCOLORSTATIC.
+        DrawRowLabel(dc, L"程序", 84, 32, kColumnRight);
+        DrawRowLabel(dc, L"虚拟时间", 128, 32, kColumnRight);
+        DrawRowLabel(dc, L"启动参数", 172, 32, kColumnRight);
+        DrawRowLabel(dc, L"工作目录", 216, 32, kColumnRight);
+        DrawRowLabel(dc, L"运行选项", 258, 24, kColumnRight);
+        DrawRowLabel(dc, L"文件类型", 358, 30, kColumnRight);
+
+        // Notes sit immediately after their checkbox, in a lighter weight, so
+        // each explanation reads as part of the control it describes.
+        DrawNote(dc, L"· 启动后时钟按真实速度前进", 520, 258, kFieldRight);
+        DrawNote(dc, L"· 计时器读数同步偏移", 520, 288, kFieldRight);
+        DrawNote(dc, L"· 仅对桌面快捷方式生效", 520, 318, kFieldRight);
+        DrawNote(dc, L"双击已绑定的类型，就会用这套虚拟时间打开。", 372, 390, 640);
+
+        // A hairline between the run options and the file associations keeps the
+        // two groups from reading as one long list.
+        RECT divider{kColumnLeft, 350, kFieldRight, 351};
+        FillSolid(dc, divider, RGB(236, 236, 240));
 
         struct FieldBox {
             RECT rect;
             HWND control;
         };
         const FieldBox boxes[] = {
-            {{348, 76, 588, 108}, g_programPath},
-            {{348, 110, 488, 142}, g_virtualDate},
-            {{536, 110, 648, 142}, g_virtualTime},
-            {{348, 144, 684, 176}, g_arguments},
-            {{348, 178, 684, 210}, g_workingDirectory},
+            {{kFieldX, 84, kFieldRight - 100, 116}, g_programPath},
+            {{372, 128, 568, 160}, g_virtualDate},
+            {{576, 128, 696, 160}, g_virtualTime},
+            {{kFieldX, 172, kFieldRight, 204}, g_arguments},
+            {{kFieldX, 216, kFieldRight, 248}, g_workingDirectory},
         };
         for (const FieldBox& box : boxes) {
             if (box.control == nullptr) {
                 continue;
             }
             const bool focused = GetFocus() == box.control;
-            FillRound(dc, box.rect, 12, theme::Field, focused ? theme::Accent : theme::Field,
-                      focused ? 2 : 1);
+            FillRound(dc, box.rect, 12, theme::Field,
+                      focused ? theme::Accent : theme::FieldBorder, focused ? 2 : 1);
         }
         EndPaint(window, &paint);
         return 0;
@@ -4144,8 +4332,19 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             SetFileHandlerFromWindow(window);
             return 0;
         case kRunAsAdmin:
+            ToggleCheckedState(g_runAsAdmin);
+            if (!g_loading) {
+                SetDirty(window, true);
+            }
+            return 0;
         case kTicking:
+            ToggleCheckedState(g_ticking);
+            if (!g_loading) {
+                SetDirty(window, true);
+            }
+            return 0;
         case kTickVirtual:
+            ToggleCheckedState(g_tickVirtual);
             if (!g_loading) {
                 SetDirty(window, true);
             }
