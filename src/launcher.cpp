@@ -63,7 +63,7 @@ constexpr int kTryRun = 1034;
 // Product identity shown in the caption, the status line and the version
 // resource. Keep the version here so a release bump is a single edit.
 constexpr wchar_t kProductVersion[] = L"V1.0";
-constexpr wchar_t kWindowTitle[] = L"ChronoShift";
+constexpr wchar_t kWindowTitle[] = L"ChronoShift V1.0";
 // Same id the resource script uses for the application icon.
 constexpr int kAppIcon = 101;
 
@@ -79,6 +79,10 @@ constexpr int kBodyBottom = 416;
 constexpr int kFooterTop = 416;
 constexpr int kCanvasWidth = 800;
 constexpr int kCanvasHeight = 516;
+
+// Styled replacement for MessageBoxW: same arguments and return values, but
+// painted with the console's colours instead of the 1995 dialog face.
+int ShowMessageBox(HWND owner, const wchar_t* text, const wchar_t* caption, UINT flags);
 
 HWND g_programPath = nullptr;
 HWND g_virtualDate = nullptr;
@@ -929,7 +933,7 @@ void ApplyConfigToWindow(const LaunchConfig& config)
 
 void ShowError(HWND owner, const std::wstring& text)
 {
-    MessageBoxW(owner, text.c_str(), L"ChronoShift", MB_OK | MB_ICONERROR);
+    ShowMessageBox(owner, text.c_str(), L"ChronoShift", MB_OK | MB_ICONERROR);
 }
 
 void BrowseForProgram(HWND window)
@@ -1724,6 +1728,99 @@ std::wstring TypeDescription(const std::wstring& extension)
     return name + L" (ChronoShift)";
 }
 
+// Which program Windows will actually use for an extension is decided in a
+// fixed order: the user's explicit choice (UserChoice), then the per-user
+// "open with" history, and only then the per-user class default. Registering a
+// ProgID alone therefore changes nothing the user can see - the file keeps the
+// previous owner's icon and still opens with it. These two helpers claim the
+// class default and put it back on unregister.
+std::wstring UserChoiceProgId(const std::wstring& extension)
+{
+    return ReadRegString(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + extension +
+            L"\\UserChoice",
+        L"ProgId");
+}
+
+constexpr wchar_t kDefaultOwnerKey[] = L"Software\\ChronoShift\\DefaultOwner";
+
+// Drops the "open with" MRU rank for an extension. The history itself is kept;
+// without the rank the shell falls back to the class default, which is ours.
+void ClearOpenWithRank(const std::wstring& extension)
+{
+    HKEY key = nullptr;
+    const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" +
+                              extension + L"\\OpenWithList";
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+        RegDeleteValueW(key, L"MRUList");
+        RegCloseKey(key);
+    }
+}
+
+bool ClaimExtensionDefault(const std::wstring& extension, const std::wstring& progId)
+{
+    if (!UserChoiceProgId(extension).empty()) {
+        // The user picked a program and Windows protects that record; claiming
+        // the class default would be ignored anyway.
+        return true;
+    }
+    const std::wstring key = L"Software\\Classes\\" + extension;
+    const std::wstring previous = ReadRegString(HKEY_CURRENT_USER, key, nullptr);
+    if (_wcsicmp(previous.c_str(), progId.c_str()) != 0) {
+        if (!previous.empty() &&
+            ReadRegString(HKEY_CURRENT_USER, kDefaultOwnerKey, extension.c_str()).empty()) {
+            WriteRegString(HKEY_CURRENT_USER, kDefaultOwnerKey, extension.c_str(), previous);
+        }
+        ClearOpenWithRank(extension);
+    }
+    return WriteRegString(HKEY_CURRENT_USER, key, nullptr, progId);
+}
+
+void ReleaseExtensionDefault(const std::wstring& extension, const std::wstring& progId)
+{
+    const std::wstring key = L"Software\\Classes\\" + extension;
+    if (_wcsicmp(ReadRegString(HKEY_CURRENT_USER, key, nullptr).c_str(), progId.c_str()) == 0) {
+        const std::wstring previous =
+            ReadRegString(HKEY_CURRENT_USER, kDefaultOwnerKey, extension.c_str());
+        if (previous.empty()) {
+            HKEY handle = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_SET_VALUE, &handle) ==
+                ERROR_SUCCESS) {
+                RegDeleteValueW(handle, nullptr);
+                RegCloseKey(handle);
+            }
+        } else {
+            WriteRegString(HKEY_CURRENT_USER, key, nullptr, previous);
+        }
+    }
+    HKEY handle = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kDefaultOwnerKey, 0, KEY_SET_VALUE, &handle) ==
+        ERROR_SUCCESS) {
+        RegDeleteValueW(handle, extension.c_str());
+        RegCloseKey(handle);
+    }
+}
+
+// Types the user already gave to another program. Windows protects that
+// record, so the icon and the handler stay with the other program until the
+// user changes it in the system window; say so instead of staying silent.
+std::wstring DesktopTypesOwnedByOthers(const std::vector<std::wstring>& extensions)
+{
+    std::wstring list;
+    for (const std::wstring& extension : extensions) {
+        const std::wstring choice = UserChoiceProgId(extension);
+        if (choice.empty() || Lowered(choice).find(L"chronoshift") != std::wstring::npos) {
+            continue;
+        }
+        if (!list.empty()) {
+            list += L" ";
+        }
+        list += extension;
+    }
+    return list;
+}
+
 bool RegisterExtension(const std::wstring& extension, const std::wstring& progId,
                        const std::wstring& launcher, const std::wstring& command,
                        const std::wstring& iconValue, bool& iconChanged)
@@ -1737,6 +1834,7 @@ bool RegisterExtension(const std::wstring& extension, const std::wstring& progId
     ok = WriteRegString(HKEY_CURRENT_USER, classes + progId + L"\\shell\\open\\command", nullptr, command) && ok;
     ok = WriteRegString(HKEY_CURRENT_USER, classes + progId + L"\\DefaultIcon", nullptr, icon) && ok;
     ok = WriteRegNone(HKEY_CURRENT_USER, classes + extension + L"\\OpenWithProgids", progId.c_str()) && ok;
+    ok = ClaimExtensionDefault(extension, progId) && ok;
     return ok;
 }
 
@@ -1833,6 +1931,8 @@ bool UnregisterExtension(const std::wstring& extension, const std::wstring& prog
 {
     const std::wstring classes = L"Software\\Classes\\";
     RegDeleteTreeW(HKEY_CURRENT_USER, (classes + progId).c_str());
+
+    ReleaseExtensionDefault(extension, progId);
 
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, (classes + extension + L"\\OpenWithProgids").c_str(),
@@ -2459,6 +2559,47 @@ std::wstring IconDeclaredByProgram(const std::wstring& extension, const std::wst
     return {};
 }
 
+// The icon a program declares for formats it opens but does not own. Rhino, for
+// one, publishes "Rhino7.Document.ThirdParty": its .stl and .igs files show that
+// picture, not the bare application icon. Found by name so no vendor is hard
+// coded in.
+std::wstring IconFromThirdPartyDocumentType(const std::wstring& target)
+{
+    if (target.empty()) {
+        return {};
+    }
+    HKEY classes = nullptr;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"", 0, KEY_READ, &classes) != ERROR_SUCCESS) {
+        return {};
+    }
+    std::wstring found;
+    wchar_t name[256]{};
+    for (DWORD index = 0;; ++index) {
+        DWORD length = static_cast<DWORD>(_countof(name));
+        if (RegEnumKeyExW(classes, index, name, &length, nullptr, nullptr, nullptr, nullptr) !=
+            ERROR_SUCCESS) {
+            break;
+        }
+        const std::wstring progId(name, length);
+        if (Lowered(progId).find(L".document.thirdparty") == std::wstring::npos) {
+            continue;
+        }
+        const std::wstring icon =
+            ReadRegString(HKEY_CLASSES_ROOT, progId + L"\\DefaultIcon", nullptr);
+        if (icon.empty()) {
+            continue;
+        }
+        std::wstring path;
+        int iconIndex = 0;
+        if (SplitIconValue(icon, path, iconIndex) && SameProgram(path, target)) {
+            found = icon;
+            break;
+        }
+    }
+    RegCloseKey(classes);
+    return found;
+}
+
 // Icon value for a ProgID we are about to write.
 //
 // The program picked in the main window is the user's stated intent: the files
@@ -2477,6 +2618,37 @@ std::wstring PickIconValue(const std::wstring& extension, const std::wstring& ta
         const std::wstring declared = IconDeclaredByProgram(extension, target);
         if (!declared.empty()) {
             return declared;
+        }
+        const std::wstring generic = IconFromThirdPartyDocumentType(target);
+        if (!generic.empty()) {
+            return generic;
+        }
+        // The program may handle this format through a generic "third party
+        // document" type (Rhino does that for .stl and .igs). If the type is
+        // already opened by the target, its icon is the one the user sees, so
+        // keep it instead of dropping to the bare application icon.
+        for (const wchar_t* owner : {L"UserChoice", L"Default"}) {
+            std::wstring progId;
+            if (owner == std::wstring(L"UserChoice")) {
+                progId = ReadRegString(
+                    HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" +
+                        extension + L"\\UserChoice",
+                    L"ProgId");
+            } else {
+                progId = ReadRegString(HKEY_CURRENT_USER, L"Software\\Classes\\" + extension,
+                                       nullptr);
+            }
+            if (progId.empty() || Lowered(progId).find(L"chronoshift") != std::wstring::npos) {
+                continue;
+            }
+            const std::wstring icon =
+                ReadRegString(HKEY_CLASSES_ROOT, progId + L"\\DefaultIcon", nullptr);
+            std::wstring path;
+            int index = 0;
+            if (SplitIconValue(icon, path, index) && SameProgram(path, target)) {
+                return icon;
+            }
         }
         return L"\"" + target + L"\",0";
     }
@@ -2950,7 +3122,8 @@ void DrawButtonItem(const DRAWITEMSTRUCT* item)
     wchar_t text[64]{};
     GetWindowTextW(item->hwndItem, text, _countof(text));
 
-    const bool primary = item->CtlID == kSaveConfig || item->CtlID == kHandlerApplyButton;
+    const bool primary = item->CtlID == kSaveConfig || item->CtlID == kHandlerApplyButton ||
+                        item->CtlID == 4001;
     const bool pressed = (item->itemState & ODS_SELECTED) != 0;
 
     COLORREF fill = primary ? theme::Accent : theme::Panel;
@@ -3213,7 +3386,12 @@ void HandlerApply(HWND dialog, bool remove)
         summary = L"部分扩展名写入失败（" + failed + L"），已成功 " + std::to_wstring(done) + L" 个。";
     } else {
         summary = L"已登记 " + std::to_wstring(done) + L" 个扩展名：" + applied;
-        if (!CheckedState(g_handler.onlyCandidate)) {
+        const std::wstring blocked = DesktopTypesOwnedByOthers(extensions);
+        if (!blocked.empty()) {
+            summary += L"\n" + blocked +
+                       L" 由系统里已指定给其他程序，图标和默认打开方式仍跟着它；"
+                       L"需在系统“打开方式”里为这些类型选择 ChronoShift 并勾选“始终使用”。";
+        } else if (!CheckedState(g_handler.onlyCandidate)) {
             summary += L"\n请在弹出的系统对话框中选择 ChronoShift 并勾选“始终使用”。";
         }
     }
@@ -3235,7 +3413,7 @@ void HandlerApply(HWND dialog, bool remove)
                  : std::wstring(L"登记已更新。\n\n")) +
             L"资源管理器会缓存文件图标，桌面上已有的文件可能仍显示旧图标。\n"
             L"是否现在重启资源管理器并重建图标缓存？（会关闭所有资源管理器窗口，任务栏随即恢复）";
-        const int answer = MessageBoxW(dialog, question.c_str(), L"ChronoShift V1.0",
+        const int answer = ShowMessageBox(dialog, question.c_str(), L"ChronoShift V1.0",
                                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
         summary += answer == IDYES ? L"\n已重启资源管理器并重建图标缓存。"
                                    : L"\n若图标仍是旧的，按 F5 或稍后重启资源管理器。";
@@ -3465,7 +3643,7 @@ void OpenHandlerDialog(HWND owner)
     // which icon it shows. Without one there is nothing to register, so the
     // window must not even open with an empty, misleading list.
     if (g_handler.config.target.empty()) {
-        MessageBoxW(owner,
+        ShowMessageBox(owner,
                     L"请先选择目标程序，再设置文件关联。\n\n"
                     L"文件关联是跟这个程序绑定的：图标、打开时用的虚拟时间都取自它。\n"
                     L"若要清理之前登记过的关联，可在选定该程序后再打开本窗口移除。",
@@ -3499,11 +3677,11 @@ void StartFromWindow(HWND window)
 {    LaunchConfig config = ConfigFromWindow();
     std::wstring message;
     if (config.target.empty()) {
-        MessageBoxW(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (!ValidateDate(config.date, config.time, message)) {
-        MessageBoxW(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
+        ShowMessageBox(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -3533,12 +3711,12 @@ void RunAsAdminFromWindow(HWND window)
 {
     LaunchConfig config = ConfigFromWindow();
     if (config.target.empty()) {
-        MessageBoxW(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     std::wstring message;
     if (!ValidateDate(config.date, config.time, message)) {
-        MessageBoxW(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
+        ShowMessageBox(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -3584,11 +3762,11 @@ void CreateShortcutFromWindow(HWND window)
 {    LaunchConfig config = ConfigFromWindow();
     std::wstring message;
     if (config.target.empty()) {
-        MessageBoxW(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择要启动的程序。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (!ValidateDate(config.date, config.time, message)) {
-        MessageBoxW(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
+        ShowMessageBox(window, message.c_str(), L"ChronoShift", MB_OK | MB_ICONWARNING);
         return;
     }
 
@@ -3619,7 +3797,7 @@ void CreateShortcutFromWindow(HWND window)
     SetStatus(status.c_str());
     const std::wstring body = L"快捷方式已创建：\n" + shortcutPath +
                               L"\n\n把文件拖到该快捷方式上，文件路径会作为参数传给目标程序。";
-    MessageBoxW(window, body.c_str(), L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+    ShowMessageBox(window, body.c_str(), L"ChronoShift", MB_OK | MB_ICONINFORMATION);
 }
 
 struct ManageState {
@@ -3653,12 +3831,12 @@ void ManageEdit(HWND window)
 {
     const int index = SelectedProfileIndex();
     if (index < 0) {
-        MessageBoxW(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     LaunchConfig config;
     if (!LoadProfile(g_manage.profiles[static_cast<std::size_t>(index)], config)) {
-        MessageBoxW(window, L"无法读取该配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(window, L"无法读取该配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return;
     }
     ApplyConfigToWindow(config);
@@ -3670,12 +3848,12 @@ void ManageRun(HWND window)
 {
     const int index = SelectedProfileIndex();
     if (index < 0) {
-        MessageBoxW(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     LaunchConfig config;
     if (!LoadProfile(g_manage.profiles[static_cast<std::size_t>(index)], config)) {
-        MessageBoxW(window, L"无法读取该配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(window, L"无法读取该配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return;
     }
     std::wstring error;
@@ -3693,11 +3871,11 @@ void ManageDelete(HWND window)
 {
     const int index = SelectedProfileIndex();
     if (index < 0) {
-        MessageBoxW(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
+        ShowMessageBox(window, L"请先选择一个配置。", L"ChronoShift", MB_OK | MB_ICONINFORMATION);
         return;
     }
     const std::wstring path = g_manage.profiles[static_cast<std::size_t>(index)];
-    if (MessageBoxW(window, L"删除该配置？对应的桌面快捷方式将失效。", L"ChronoShift",
+    if (ShowMessageBox(window, L"删除该配置？对应的桌面快捷方式将失效。", L"ChronoShift",
                     MB_YESNO | MB_ICONQUESTION) != IDYES) {
         return;
     }
@@ -3832,7 +4010,7 @@ std::wstring ExtensionsText(const AppProfile& profile)
 void SetDirty(HWND window, bool dirty)
 {
     g_dirty = dirty;
-    const std::wstring title = L"ChronoShift";
+    const std::wstring title = kWindowTitle;
     SetWindowTextW(window, (dirty ? L"* " + title : title).c_str());
 }
 
@@ -3949,13 +4127,13 @@ bool SaveCurrentProfile(HWND window)
     config.runAsAdmin = CheckedState(g_runAsAdmin);
 
     if (config.target.empty()) {
-        MessageBoxW(window, L"请先选择要启动的程序。", L"ChronoShift V1.0",
+        ShowMessageBox(window, L"请先选择要启动的程序。", L"ChronoShift V1.0",
                     MB_OK | MB_ICONINFORMATION);
         return false;
     }
     std::wstring message;
     if (!ValidateDate(config.date, config.time, message)) {
-        MessageBoxW(window, message.c_str(), L"ChronoShift V1.0", MB_OK | MB_ICONWARNING);
+        ShowMessageBox(window, message.c_str(), L"ChronoShift V1.0", MB_OK | MB_ICONWARNING);
         return false;
     }
 
@@ -3966,14 +4144,14 @@ bool SaveCurrentProfile(HWND window)
     } else {
         profile.path = NewProfilePath(config);
         if (profile.path.empty()) {
-            MessageBoxW(window, L"无法创建配置文件。", L"ChronoShift V1.0", MB_OK | MB_ICONERROR);
+            ShowMessageBox(window, L"无法创建配置文件。", L"ChronoShift V1.0", MB_OK | MB_ICONERROR);
             return false;
         }
     }
     profile.config = config;
 
     if (!SaveProfileFile(profile.path, profile)) {
-        MessageBoxW(window, L"无法保存配置。", L"ChronoShift V1.0", MB_OK | MB_ICONERROR);
+        ShowMessageBox(window, L"无法保存配置。", L"ChronoShift V1.0", MB_OK | MB_ICONERROR);
         return false;
     }
 
@@ -4020,7 +4198,7 @@ bool ConfirmSaveIfDirty(HWND window)
     if (!g_dirty) {
         return true;
     }
-    const int answer = MessageBoxW(window,
+    const int answer = ShowMessageBox(window,
                                    L"配置有改动，是否保存？\n\n"
                                    L"保存会同时更新桌面快捷方式与文件关联。",
                                    L"ChronoShift V1.0",
@@ -4058,7 +4236,7 @@ void NewBlankConfig(HWND window)
 void DeleteCurrentProfile(HWND window)
 {
     if (g_selectedProfile < 0 || g_selectedProfile >= static_cast<int>(g_profiles.size())) {
-        MessageBoxW(window, L"请先在左侧选择要删除的配置。", L"ChronoShift V1.0",
+        ShowMessageBox(window, L"请先在左侧选择要删除的配置。", L"ChronoShift V1.0",
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -4068,7 +4246,7 @@ void DeleteCurrentProfile(HWND window)
         (profile.extensions.empty() ? std::wstring(L"该配置没有绑定文件类型。")
                                     : L"它绑定的文件类型（" + ExtensionsText(profile) +
                                           L"）会一并解除。");
-    if (MessageBoxW(window, question.c_str(), L"ChronoShift V1.0",
+    if (ShowMessageBox(window, question.c_str(), L"ChronoShift V1.0",
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
         return;
     }
@@ -4078,7 +4256,7 @@ void DeleteCurrentProfile(HWND window)
     }
     if (!profile.config.shortcutPath.empty() &&
         GetFileAttributesW(profile.config.shortcutPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (MessageBoxW(window, L"同时删除它的桌面快捷方式？", L"ChronoShift V1.0",
+        if (ShowMessageBox(window, L"同时删除它的桌面快捷方式？", L"ChronoShift V1.0",
                         MB_YESNO | MB_ICONQUESTION) == IDYES) {
             DeleteFileW(profile.config.shortcutPath.c_str());
         }
@@ -4096,6 +4274,277 @@ void DeleteCurrentProfile(HWND window)
     SetStatus(L"已删除该配置。");
 }
 
+
+// ---------------------------------------------------------------------------
+// Message dialog
+//
+// Every "are you sure" and every error used to be a stock MessageBox, which
+// dropped a grey, square-cornered 1995 window into an otherwise flat tool.
+// This one keeps the same call signature so call sites stay readable.
+// ---------------------------------------------------------------------------
+namespace message_dialog {
+
+constexpr wchar_t kClassName[] = L"ChronoShiftMessageWindow";
+constexpr int kPrimary = 4001;
+constexpr int kSecondary = 4002;
+constexpr int kTertiary = 4003;
+
+struct State {
+    std::wstring text;
+    UINT flags = MB_OK;
+    int result = IDOK;
+    int height = 0;
+    RECT textRect{};
+    bool hasIcon = false;
+};
+
+State g_state;
+
+bool IsPrimary(int id)
+{
+    return id == kPrimary;
+}
+
+const wchar_t* ButtonLabel(int id)
+{
+    const UINT type = g_state.flags & MB_TYPEMASK;
+    const bool yesNo = type == MB_YESNO || type == MB_YESNOCANCEL;
+    switch (id) {
+    case kPrimary:
+        return yesNo ? L"是" : L"确定";
+    case kSecondary:
+        return yesNo ? L"否" : L"取消";
+    default:
+        return L"取消";
+    }
+}
+
+int PrimaryResult()
+{
+    const UINT type = g_state.flags & MB_TYPEMASK;
+    return (type == MB_YESNO || type == MB_YESNOCANCEL) ? IDYES : IDOK;
+}
+
+int SecondaryResult()
+{
+    const UINT type = g_state.flags & MB_TYPEMASK;
+    return (type == MB_YESNO || type == MB_YESNOCANCEL) ? IDNO : IDCANCEL;
+}
+
+void PaintIcon(HDC dc, const RECT& box)
+{
+    COLORREF fill = theme::AccentSoft;
+    COLORREF mark = theme::Accent;
+    const wchar_t* glyph = L"i";
+    if ((g_state.flags & MB_ICONERROR) != 0) {
+        fill = RGB(253, 235, 236);
+        mark = RGB(200, 55, 65);
+        glyph = L"!";
+    } else if ((g_state.flags & MB_ICONWARNING) != 0) {
+        fill = RGB(255, 246, 228);
+        mark = RGB(186, 122, 20);
+        glyph = L"!";
+    } else if ((g_state.flags & MB_ICONQUESTION) != 0) {
+        fill = RGB(236, 240, 255);
+        mark = theme::Accent;
+        glyph = L"?";
+    }
+    FillRound(dc, box, 8, fill, fill);
+    RECT text = box;
+    DrawTextIn(dc, glyph, text, mark, true, DT_CENTER | DT_SINGLELINE | DT_VCENTER, 11);
+}
+
+LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(window, &paint);
+        RECT client{};
+        GetClientRect(window, &client);
+
+        FillSolid(dc, client, theme::Panel);
+        RECT divider{20, client.bottom - 50, client.right - 20, client.bottom - 49};
+        FillSolid(dc, divider, RGB(236, 236, 240));
+
+        if (g_state.hasIcon) {
+            RECT badge{20, 20, 48, 48};
+            PaintIcon(dc, badge);
+        }
+        DrawTextIn(dc, g_state.text, g_state.textRect, theme::Text, false,
+                   DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_DRAWITEM: {
+        auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+        if (item == nullptr) {
+            break;
+        }
+        DrawButtonItem(item);
+        return TRUE;
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(wParam);
+        if (id == kPrimary) {
+            g_state.result = PrimaryResult();
+        } else if (id == kSecondary) {
+            g_state.result = SecondaryResult();
+        } else if (id == kTertiary || id == IDCANCEL) {
+            g_state.result = IDCANCEL;
+        } else {
+            break;
+        }
+        DestroyWindow(window);
+        return 0;
+    }
+    case WM_CLOSE:
+        g_state.result = ((g_state.flags & MB_TYPEMASK) == MB_YESNO ||
+                          (g_state.flags & MB_TYPEMASK) == MB_YESNOCANCEL)
+                             ? IDNO
+                             : IDCANCEL;
+        DestroyWindow(window);
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void Register()
+{
+    static bool registered = false;
+    if (registered) {
+        return;
+    }
+    WNDCLASSEXW info{};
+    info.cbSize = sizeof(info);
+    info.lpfnWndProc = Procedure;
+    info.hInstance = GetModuleHandleW(nullptr);
+    info.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    info.hbrBackground = nullptr;
+    info.lpszClassName = kClassName;
+    RegisterClassExW(&info);
+    registered = true;
+}
+
+}  // namespace message_dialog
+
+int ShowMessageBox(HWND owner, const wchar_t* text, const wchar_t* caption, UINT flags)
+{
+    using namespace message_dialog;
+    if (text == nullptr) {
+        return IDOK;
+    }
+
+    g_state.text = text;
+    g_state.flags = flags;
+    g_state.result = IDOK;
+    g_state.hasIcon = (flags & (MB_ICONERROR | MB_ICONWARNING | MB_ICONINFORMATION |
+                                MB_ICONQUESTION)) != 0;
+
+    // Measure the body text so the window fits it instead of guessing.
+    constexpr int kMaxTextWidth = 400;
+    constexpr int kIconColumn = 42;
+    HDC screen = GetDC(nullptr);
+    HDC measure = CreateCompatibleDC(screen);
+    HFONT font = UiFont();
+    HGDIOBJ oldFont = SelectObject(measure, font);
+    RECT body{0, 0, kMaxTextWidth, 0};
+    DrawTextW(measure, g_state.text.c_str(), -1, &body, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(measure, oldFont);
+    DeleteDC(measure);
+    ReleaseDC(nullptr, screen);
+
+    const int textWidth = body.right - body.left;
+    const int textHeight = body.bottom - body.top;
+
+    const UINT type = flags & MB_TYPEMASK;
+    int buttonCount = 1;
+    if (type == MB_OKCANCEL || type == MB_YESNO) {
+        buttonCount = 2;
+    } else if (type == MB_YESNOCANCEL) {
+        buttonCount = 3;
+    }
+    constexpr int kButtonWidth = 80;
+    constexpr int kButtonGap = 8;
+    const int buttonsWidth = buttonCount * kButtonWidth + (buttonCount - 1) * kButtonGap;
+
+    const int left = 20 + (g_state.hasIcon ? kIconColumn : 0);
+    int clientWidth = left + textWidth + 20;
+    clientWidth = (std::max)(clientWidth, buttonsWidth + 40);
+    clientWidth = (std::max)(clientWidth, 340);
+    const int textTop = 20;
+    const int clientHeight = textTop + (std::max)(textHeight, g_state.hasIcon ? 28 : 0) + 18 + 30 + 20;
+
+    g_state.textRect = RECT{left, textTop, left + textWidth + 4, textTop + textHeight};
+
+    Register();
+    RECT frame{0, 0, clientWidth, clientHeight};
+    AdjustWindowRectEx(&frame, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
+    const int frameWidth = frame.right - frame.left;
+    const int frameHeight = frame.bottom - frame.top;
+
+    // Centred on the owner when there is one, otherwise on the work area.
+    RECT anchor{};
+    if (owner != nullptr && IsWindow(owner)) {
+        GetWindowRect(owner, &anchor);
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+    }
+    const int x = anchor.left + ((anchor.right - anchor.left) - frameWidth) / 2;
+    const int y = anchor.top + ((anchor.bottom - anchor.top) - frameHeight) / 2;
+
+    HWND dialog = CreateWindowExW(WS_EX_DLGMODALFRAME, kClassName,
+                                  caption != nullptr ? caption : kWindowTitle,
+                                  WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, frameWidth,
+                                  frameHeight, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (dialog == nullptr) {
+        return ::MessageBoxW(owner, text, caption, flags);
+    }
+
+    const int buttonY = clientHeight - 20 - 30;
+    int buttonX = clientWidth - 20 - buttonsWidth;
+    const int ids[3] = {kPrimary, kSecondary, kTertiary};
+    for (int index = 0; index < buttonCount; ++index) {
+        AddControl(dialog, L"BUTTON", ButtonLabel(ids[index]), BS_OWNERDRAW | WS_TABSTOP, buttonX,
+                   buttonY, kButtonWidth, 30, ids[index]);
+        buttonX += kButtonWidth + kButtonGap;
+    }
+
+    if (owner != nullptr && IsWindow(owner)) {
+        EnableWindow(owner, FALSE);
+    }
+    ShowWindow(dialog, SW_SHOW);
+    SetForegroundWindow(dialog);
+    SetFocus(dialog);
+
+    MSG msg{};
+    while (IsWindow(dialog) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && (msg.hwnd == dialog || IsChild(dialog, msg.hwnd))) {
+            const bool escape = msg.wParam == VK_ESCAPE;
+            const bool enter = msg.wParam == VK_RETURN;
+            if (escape) {
+                PostMessageW(dialog, WM_COMMAND, static_cast<WPARAM>(IDCANCEL), 0);
+                continue;
+            }
+            if (enter) {
+                PostMessageW(dialog, WM_COMMAND, static_cast<WPARAM>(kPrimary), 0);
+                continue;
+            }
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (owner != nullptr && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetActiveWindow(owner);
+    }
+    return g_state.result;
+}
 
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -4234,21 +4683,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         RECT sideHair{kSidebarWidth - 1, kHeaderHeight, kSidebarWidth, kBodyBottom};
         FillSolid(dc, sideHair, theme::Border);
 
-        {
-            // Brand mark: a ring with one hand, drawn rather than shipped as an image.
-            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            HGDIOBJ oldPen = SelectObject(dc, CreatePen(PS_SOLID, 2, theme::Accent));
-            Ellipse(dc, 20, 22, 36, 38);
-            MoveToEx(dc, 28, 30, nullptr);
-            LineTo(dc, 28, 25);
-            MoveToEx(dc, 28, 30, nullptr);
-            LineTo(dc, 32, 32);
-            DeleteObject(SelectObject(dc, oldPen));
-            SelectObject(dc, oldBrush);
-        }
-        // The window caption already carries the product name, so the header
-        // states the page the user is looking at instead of repeating it.
-        RECT title{46, 0, 220, kHeaderHeight};
+        // The window caption already carries the product name and version, so the
+        // header states the page the user is looking at instead of repeating it.
+        RECT title{24, 0, 220, kHeaderHeight};
         DrawTextIn(dc, L"配置台", title, theme::Text, true, DT_LEFT | DT_SINGLELINE | DT_VCENTER,
                    13);
         RECT hint{client.right - 400, 0, client.right - 24, kHeaderHeight};
@@ -4483,7 +4920,7 @@ int RunHelperMode()
 {
     LaunchConfig config;
     if (!ConfigFromEnvironment(config)) {
-        MessageBoxW(nullptr, L"辅助组件缺少启动参数。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(nullptr, L"辅助组件缺少启动参数。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return 2;
     }
     std::wstring error;
@@ -4690,7 +5127,7 @@ int RunAssociateMode(const std::wstring& target, const std::wstring& date,
 int RunProfileMode(const std::wstring& profilePath, const std::vector<std::wstring>& dropped)
 {    LaunchConfig config;
     if (!LoadProfile(profilePath, config)) {
-        MessageBoxW(nullptr, L"无法读取快捷方式指向的配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(nullptr, L"无法读取快捷方式指向的配置。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return 2;
     }
     for (const std::wstring& path : dropped) {
@@ -4701,7 +5138,7 @@ int RunProfileMode(const std::wstring& profilePath, const std::vector<std::wstri
     }
     std::wstring message;
     if (!ValidateDate(config.date, config.time, message)) {
-        MessageBoxW(nullptr, message.c_str(), L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(nullptr, message.c_str(), L"ChronoShift", MB_OK | MB_ICONERROR);
         return 3;
     }
     std::wstring error;
@@ -4873,7 +5310,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                                                         GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     if (!RegisterClassExW(&windowClass)) {
-        MessageBoxW(nullptr, L"无法注册主窗口。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(nullptr, L"无法注册主窗口。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return 1;
     }
 
@@ -4885,7 +5322,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                   CW_USEDEFAULT, CW_USEDEFAULT, 664, 442, nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
-        MessageBoxW(nullptr, L"无法创建主窗口。", L"ChronoShift", MB_OK | MB_ICONERROR);
+        ShowMessageBox(nullptr, L"无法创建主窗口。", L"ChronoShift", MB_OK | MB_ICONERROR);
         return 1;
     }
     ShowWindow(window, showCommand);
