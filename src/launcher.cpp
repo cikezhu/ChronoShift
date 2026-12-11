@@ -3928,60 +3928,57 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 {
     switch (message) {
     case WM_CREATE: {
-        // Drawn by hand on a 616x484 canvas: 56px header, 248px sidebar,
-        // 56px footer. Every input in the right column starts at x=348.
-        constexpr int kHeaderH = 56;
-        constexpr int kSidebarW = 248;
+        // Canvas 700x484: 56px header, 248px sidebar, 80px footer holding the
+        // action row and the status line. Inputs start at x=348.
         constexpr int kLabelX = 276;
         constexpr int kLabelW = 64;
         constexpr int kFieldX = 348;
-        constexpr int kFieldW = 268;
-        constexpr int kRowPitch = 34;
+        constexpr int kFieldRight = 684;
         const DWORD labelStyle = SS_CENTERIMAGE;
 
         g_configList = AddControl(window, L"LISTBOX", L"",
                                   WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
                                       LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-                                  16, 96, 216, 300, kConfigList);
+                                  16, 96, 216, 292, kConfigList);
 
         AddControl(window, L"STATIC", L"程序", labelStyle, kLabelX, 76, kLabelW, kRowHeight, 0);
-        g_programPath = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 84, 148, 16,
+        g_programPath = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 84, 216, 16,
                                    kProgramPath);
-        AddControl(window, L"BUTTON", L"浏览", BS_OWNERDRAW, 524, 76, 92, kButtonHeight,
+        AddControl(window, L"BUTTON", L"浏览", BS_OWNERDRAW, 596, 76, 88, kButtonHeight,
                    kBrowseProgram);
 
         AddControl(window, L"STATIC", L"虚拟日期", labelStyle, kLabelX, 110, kLabelW, kRowHeight, 0);
         g_virtualDate = AddControl(window, L"SysDateTimePick32", L"", DTS_SHORTDATEFORMAT, 356, 116,
-                                   104, 22, kVirtualDate);
-        AddControl(window, L"STATIC", L"时刻", labelStyle, 482, 110, 34, kRowHeight, 0);
-        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 526, 116, 82,
+                                   124, 22, kVirtualDate);
+        AddControl(window, L"STATIC", L"时刻", labelStyle, 500, 110, 34, kRowHeight, 0);
+        g_virtualTime = AddControl(window, L"SysDateTimePick32", L"", DTS_TIMEFORMAT, 544, 116, 96,
                                    22, kVirtualTime);
 
         AddControl(window, L"STATIC", L"参数", labelStyle, kLabelX, 144, kLabelW, kRowHeight, 0);
-        g_arguments = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 152, 244, 16,
+        g_arguments = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 152, 312, 16,
                                  kArguments);
 
         AddControl(window, L"STATIC", L"工作目录", labelStyle, kLabelX, 178, kLabelW, kRowHeight, 0);
-        g_workingDirectory = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 186, 244, 16,
+        g_workingDirectory = AddControl(window, L"EDIT", L"", ES_AUTOHSCROLL, 360, 186, 312, 16,
                                         kWorkingDirectory);
 
-        g_ticking = AddControl(window, L"BUTTON", L"时间继续走动", BS_AUTOCHECKBOX, kFieldX, 216,
-                               132, kRowHeight, kTicking);
-        g_tickVirtual = AddControl(window, L"BUTTON", L"虚拟化计时器", BS_AUTOCHECKBOX, 486, 216,
-                                   130, kRowHeight, kTickVirtual);
+        g_ticking = AddControl(window, L"BUTTON", L"时间继续走动", BS_AUTOCHECKBOX, kFieldX, 216, 132,
+                               kRowHeight, kTicking);
+        g_tickVirtual = AddControl(window, L"BUTTON", L"虚拟化计时器", BS_AUTOCHECKBOX, 500, 216, 130,
+                                   kRowHeight, kTickVirtual);
 
         AddControl(window, L"BUTTON", L"以管理员身份运行", BS_AUTOCHECKBOX, kFieldX, 250, 160,
                    kRowHeight, kRunAsAdmin);
-        AddControl(window, L"STATIC", L"仅快捷方式生效", labelStyle, 512, 250, 104, kRowHeight, 0);
+        AddControl(window, L"STATIC", L"仅快捷方式生效", labelStyle, 530, 250, 110, kRowHeight, 0);
 
         AddControl(window, L"STATIC", L"文件类型", labelStyle, kLabelX, 284, kLabelW, kRowHeight, 0);
         g_assocSummary = AddControl(window, L"STATIC", L"未绑定文件类型",
-                                    SS_LEFTNOWORDWRAP | SS_CENTERIMAGE, kFieldX, 284, 180,
+                                    SS_LEFTNOWORDWRAP | SS_CENTERIMAGE, kFieldX, 284, 240,
                                     kRowHeight, 0);
-        AddControl(window, L"BUTTON", L"编辑", BS_OWNERDRAW, 552, 284, 64, kButtonHeight,
+        AddControl(window, L"BUTTON", L"编辑", BS_OWNERDRAW, 620, 284, 64, kButtonHeight,
                    kSetHandler);
         AddControl(window, L"STATIC", L"绑定的类型双击即用这套虚拟时间打开。", SS_LEFT, kFieldX,
-                   312, kFieldW, 32, 0);
+                   312, 336, 32, 0);
 
         constexpr int kButtonsY = 412;
         AddControl(window, L"BUTTON", L"保存", BS_OWNERDRAW, 16, kButtonsY, 92, kButtonHeight,
@@ -3990,13 +3987,13 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                    kNewConfig);
         AddControl(window, L"BUTTON", L"删除", BS_OWNERDRAW, 200, kButtonsY, 76, kButtonHeight,
                    kDeleteConfig);
-        AddControl(window, L"BUTTON", L"试运行", BS_OWNERDRAW, 540, kButtonsY, 76, kButtonHeight,
+        AddControl(window, L"BUTTON", L"试运行", BS_OWNERDRAW, 608, kButtonsY, 76, kButtonHeight,
                    kTryRun);
 
-        g_status = AddControl(window, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 16, 452, 500, 32,
+        g_status = AddControl(window, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 16, 452, 560, 32,
                               kStatus);
 
-        RECT needed{0, 0, 632, 484};
+        RECT needed{0, 0, 700, 484};
         AdjustWindowRectEx(&needed, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                            FALSE, WS_EX_ACCEPTFILES);
         SetWindowPos(window, nullptr, 0, 0, needed.right - needed.left, needed.bottom - needed.top,
@@ -4056,18 +4053,18 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         FillSolid(dc, client, theme::Background);
         RECT header{0, 0, client.right, 56};
         FillSolid(dc, header, theme::Panel);
-        RECT footer{0, client.bottom - 56, client.right, client.bottom};
+        RECT footer{0, 404, client.right, client.bottom};
         FillSolid(dc, footer, theme::Panel);
-        RECT panel{248, 56, client.right, client.bottom - 56};
+        RECT panel{248, 56, client.right, 404};
         FillSolid(dc, panel, theme::Panel);
-        RECT sidebar{0, 56, 248, client.bottom - 56};
+        RECT sidebar{0, 56, 248, 404};
         FillSolid(dc, sidebar, theme::Sidebar);
 
         RECT topHair{0, 55, client.right, 56};
         FillSolid(dc, topHair, theme::Border);
-        RECT bottomHair{0, client.bottom - 57, client.right, client.bottom - 56};
+        RECT bottomHair{0, 403, client.right, 404};
         FillSolid(dc, bottomHair, theme::Border);
-        RECT sideHair{247, 56, 248, client.bottom - 56};
+        RECT sideHair{247, 56, 248, 404};
         FillSolid(dc, sideHair, theme::Border);
 
         {
@@ -4088,7 +4085,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         DrawTextIn(dc, L"ChronoShift", brand, theme::Text, true);
         RECT version{152, 0, 196, 56};
         DrawTextIn(dc, L"V1.0", version, theme::Muted);
-        RECT hint{client.right - 340, 0, client.right - 16, 56};
+        RECT hint{client.right - 360, 0, client.right - 16, 56};
         DrawTextIn(dc, L"配置台 · 保存后生成桌面快捷方式与文件关联", hint, theme::Muted, false,
                    DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
 
@@ -4100,11 +4097,11 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             HWND control;
         };
         const FieldBox boxes[] = {
-            {{348, 76, 520, 108}, g_programPath},
-            {{348, 110, 468, 142}, g_virtualDate},
-            {{516, 110, 616, 142}, g_virtualTime},
-            {{348, 144, 616, 176}, g_arguments},
-            {{348, 178, 616, 210}, g_workingDirectory},
+            {{348, 76, 588, 108}, g_programPath},
+            {{348, 110, 488, 142}, g_virtualDate},
+            {{536, 110, 648, 142}, g_virtualTime},
+            {{348, 144, 684, 176}, g_arguments},
+            {{348, 178, 684, 210}, g_workingDirectory},
         };
         for (const FieldBox& box : boxes) {
             if (box.control == nullptr) {
