@@ -85,7 +85,13 @@ cmake -S . -B build32 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=i
 cmake --build build32
 ```
 
-产物为 `ChronoShift.exe`、`ChronoShift32.exe` 与两个 Hook DLL，四者必须放在同一目录。
+产物为 `ChronoShift.exe`、`ChronoShift32.exe` 与两个 Hook DLL，四者必须放在同一目录。发布包用脚本打包，文件清单写死在脚本里：
+
+```bat
+python tools/package.py
+```
+
+`ChronoShift-<程序>-<后缀>.exe` 是登记时现场生成的图标副本，属于运行时产物，不进发布包（`tools/package.py` 只按白名单收集文件）。
 
 ## 目录结构
 
