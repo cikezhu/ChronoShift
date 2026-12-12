@@ -1,5 +1,7 @@
 # ChronoShift
 
+[下载 Windows x64 版](https://github.com/cikezhu/ChronoShift/releases/latest) · GPL-3.0
+
 为一个进程伪造系统时间与文件时间。目标程序看到的是设定的日期，系统时钟不受影响，磁盘上文件的真实时间戳也不会被改写。
 
 用于打开过期许可的旧工程、复现特定日期下的构建结果，或在测试中固定时间。
